@@ -257,24 +257,193 @@
   /* ---------- sound, vibration, screen wake ---------- */
 
   let actx = null;
+  let master = null;
+  let noiseBuf = null;
   let wake = null;
 
-  function beep(freq, ms) {
-    if (!S.settings.sound) return;
+  // All sounds are synthesized, so there are no audio files to load.
+  function audio() {
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      actx = new AC();
+      const comp = actx.createDynamicsCompressor();
+      master = actx.createGain();
+      master.gain.value = 1.25;
+      master.connect(comp);
+      comp.connect(actx.destination);
+    }
+    if (actx.state === 'suspended') {
+      const p = actx.resume();
+      if (p && p.catch) p.catch(() => {});
+    }
+    return actx;
+  }
+
+  // One pitched voice with a soft attack and a natural fade.
+  function tone(o) {
+    const t0 = actx.currentTime + (o.at || 0);
+    const dur = o.dur || 0.2;
+    const osc = actx.createOscillator();
+    const g = actx.createGain();
+    osc.type = o.type || 'sine';
+    osc.frequency.setValueAtTime(o.f, t0);
+    if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(o.vol || 0.2, t0 + (o.attack || 0.008));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  }
+
+  // A burst of filtered noise: clicks, whooshes and shutters.
+  function noise(o) {
+    if (!noiseBuf) {
+      noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const t0 = actx.currentTime + (o.at || 0);
+    const dur = o.dur || 0.1;
+    const src = actx.createBufferSource();
+    const fl = actx.createBiquadFilter();
+    const g = actx.createGain();
+    src.buffer = noiseBuf;
+    src.loop = true;
+    fl.type = o.kind || 'bandpass';
+    fl.Q.value = o.q || 1;
+    fl.frequency.setValueAtTime(o.f || 2000, t0);
+    if (o.to) fl.frequency.exponentialRampToValueAtTime(o.to, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(o.vol || 0.15, t0 + (o.attack || 0.005));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(fl);
+    fl.connect(g);
+    g.connect(master);
+    src.start(t0);
+    src.stop(t0 + dur + 0.03);
+  }
+
+  // A struck bell: the note plus two quieter, shorter overtones.
+  function bell(f, at, dur, vol) {
+    tone({ f, at, dur, vol });
+    tone({ f: f * 2, at, dur: dur * 0.6, vol: vol * 0.35 });
+    tone({ f: f * 3.01, at, dur: dur * 0.3, vol: vol * 0.15 });
+  }
+
+  // A brassy note for fanfares.
+  function brass(f, at, dur, vol) {
+    tone({ f, at, dur, vol, type: 'triangle', attack: 0.02 });
+    tone({ f, at, dur, vol: vol * 0.22, type: 'sawtooth', attack: 0.02 });
+  }
+
+  const SFX = {
+    // quiet tap for ordinary buttons
+    tap() { tone({ f: 540, to: 400, type: 'triangle', dur: 0.05, vol: 0.06 }); },
+    // bubbly pop for choices
+    pop() { tone({ f: 320, to: 680, dur: 0.09, vol: 0.2 }); },
+    // two bricks snapping together
+    snap() {
+      noise({ f: 1900, q: 2, dur: 0.035, vol: 0.3 });
+      tone({ f: 230, to: 150, type: 'triangle', dur: 0.06, vol: 0.25 });
+      noise({ f: 3400, q: 2, dur: 0.03, vol: 0.22, at: 0.055 });
+    },
+    unsnap() { tone({ f: 420, to: 250, type: 'triangle', dur: 0.08, vol: 0.14 }); },
+    // packs sliding across the table
+    whoosh() { noise({ f: 350, to: 3200, q: 0.8, dur: 0.42, vol: 0.5, attack: 0.12 }); },
+    // cards being dealt
+    deal() {
+      [0, 0.08, 0.16].forEach((at) => noise({ f: 2600, to: 6000, dur: 0.07, vol: 0.34, at }));
+    },
+    // ready, set, go
+    start() {
+      bell(392, 0, 0.3, 0.2);
+      bell(523, 0.14, 0.3, 0.2);
+      bell(784, 0.28, 0.6, 0.24);
+    },
+    // one minute and thirty seconds left
+    warn() {
+      bell(880, 0, 0.35, 0.18);
+      bell(660, 0.17, 0.5, 0.18);
+    },
+    // woodblock countdown that climbs in the last five seconds
+    tick(left) {
+      const f = left <= 5 ? 900 + (6 - left) * 110 : 780;
+      tone({ f, dur: 0.06, vol: 0.24 });
+      tone({ f: f * 2.4, dur: 0.03, vol: 0.08 });
+    },
+    // a handicap ends: referee whistle
+    go() {
+      tone({ f: 1500, to: 2100, dur: 0.12, vol: 0.2 });
+      tone({ f: 2100, dur: 0.38, vol: 0.26, at: 0.12 });
+      noise({ f: 2400, q: 3, dur: 0.4, vol: 0.06 });
+    },
+    // time is up: a ringing bell, then a gong
+    timeup() {
+      for (let i = 0; i < 6; i++) bell(i % 2 ? 880 : 1175, i * 0.13, 0.3, 0.24);
+      bell(196, 0.8, 1.4, 0.3);
+      tone({ f: 98, at: 0.8, dur: 1.2, vol: 0.25 });
+    },
+    // the award wheel clicking round
+    ratchet() {
+      tone({ f: 1000 + Math.random() * 500, type: 'triangle', dur: 0.03, vol: 0.1 });
+      noise({ f: 3200, q: 2, dur: 0.02, vol: 0.08 });
+    },
+    // the wheel lands
+    land() {
+      [523, 659, 784].forEach((f, i) => bell(f, i * 0.07, 0.6, 0.18));
+    },
+    // award fanfare
+    fanfare() {
+      brass(392, 0, 0.14, 0.24);
+      brass(523, 0.13, 0.14, 0.24);
+      brass(659, 0.26, 0.14, 0.24);
+      brass(784, 0.39, 0.8, 0.28);
+      brass(659, 0.39, 0.8, 0.14);
+      brass(523, 0.39, 0.8, 0.14);
+      [1568, 2093, 2637, 3136].forEach((f, i) => bell(f, 0.5 + i * 0.11, 0.5, 0.05));
+    },
+    // a correct guess
+    ding() {
+      bell(1319, 0, 0.6, 0.22);
+      bell(1760, 0.09, 0.7, 0.16);
+    },
+    // nobody guessed it
+    womp() {
+      tone({ f: 311, to: 277, type: 'triangle', dur: 0.26, vol: 0.2, attack: 0.03 });
+      tone({ f: 262, to: 175, type: 'triangle', dur: 0.5, vol: 0.2, attack: 0.03, at: 0.27 });
+    },
+    // the story ends
+    chime() {
+      [784, 988, 1175, 1568].forEach((f, i) => bell(f, i * 0.15, 1, 0.14));
+    },
+    // camera shutter
+    shutter() {
+      noise({ f: 5000, kind: 'highpass', dur: 0.04, vol: 0.2 });
+      noise({ f: 3500, kind: 'highpass', dur: 0.07, vol: 0.2, at: 0.09 });
+      tone({ f: 180, dur: 0.04, vol: 0.12, at: 0.09 });
+    },
+    // the round is finished
+    done() {
+      [523, 659, 784, 1047].forEach((f, i) => bell(f, i * 0.09, 0.45, 0.18));
+    },
+  };
+
+  function sfx(name, arg) {
+    if (!S.settings.sound || !SFX[name]) return;
     try {
-      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-      if (actx.state === 'suspended') actx.resume();
-      const o = actx.createOscillator();
-      const g = actx.createGain();
-      o.type = 'square';
-      o.frequency.value = freq;
-      g.gain.value = 0.07;
-      o.connect(g);
-      g.connect(actx.destination);
-      o.start();
-      o.stop(actx.currentTime + ms / 1000);
+      if (audio()) SFX[name](arg);
     } catch (e) { /* no audio available */ }
   }
+
+  // Browsers only allow sound after a touch, so wake the audio on the first one.
+  document.addEventListener('pointerdown', () => {
+    if (S.settings.sound) {
+      try { audio(); } catch (e) { /* no audio available */ }
+    }
+  }, { passive: true });
 
   function buzz(pattern) {
     if (S.settings.sound && navigator.vibrate) {
@@ -350,6 +519,7 @@
       const ph = Object.assign({ id: 'ph' + Date.now(), url, at: Date.now(), title: '' }, camCtx);
       await db.put(ph);
       photos.unshift(ph);
+      sfx('shutter');
       toast('Saved to the gallery');
       render();
     } catch (e) {
@@ -539,6 +709,7 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
     }
     if (step === 'check') c.d.checks = {};
     if (step === 'guess') c.d.guess = {};
+    if (step === 'handicap') sfx('deal');
   }
 
   function markBuilt() {
@@ -652,15 +823,15 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
       lastSec = left;
       const elapsed = t.dur - left;
       const hs = c.steps.includes('handicap') ? Object.values(c.d.handicaps || {}) : [];
-      if (hs.some((h) => h.wait === elapsed)) beep(990, 250);
-      if (left === 60 || left === 30) beep(660, 160);
-      else if (left > 0 && left <= 5) beep(880, 110);
+      if (hs.some((h) => h.wait === elapsed)) sfx('go');
+      if (left === 60 || left === 30) sfx('warn');
+      else if (left > 0 && left <= 10) sfx('tick', left);
     }
     if (left <= 0) {
       t.state = 'done';
       t.left = 0;
       stopTick();
-      beep(440, 800);
+      sfx('timeup');
       buzz([300, 120, 300]);
       keepAwake(false);
       save();
@@ -767,7 +938,7 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
       </div>
       ${toggle('handicaps', 'Grown-up handicaps', 'Used in Boost Showdown')}
       ${toggle('bonus', 'Feeling brave', 'Remind builders about their Bonus card')}
-      ${toggle('sound', 'Sounds', 'Timer beeps and buzzes')}
+      ${toggle('sound', 'Sound effects', 'Chimes, countdown ticks and fanfares')}
     </section>
 
     <div class="stack">
@@ -1180,27 +1351,30 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
     const a = S.cur.award;
     const pool = categoryPool();
     const final = pick(pool);
+    const live = () => S.cur && S.cur.award === a;
     const land = () => {
+      if (!live()) return;
       a.category = final;
       a.phase = 'picked';
-      beep(880, 200);
+      sfx('land');
       save();
       render();
     };
     if (reduced()) return land();
-    const slot = $('#slot');
     const btn = $('#spinbtn');
     if (btn) btn.disabled = true;
+    const total = 22;
     let n = 0;
-    const iv = setInterval(() => {
+    const step = () => {
+      if (!live()) return;
       n += 1;
+      const slot = $('#slot');
       if (slot) slot.textContent = pick(pool);
-      if (n % 3 === 0) beep(520, 30);
-      if (n >= 18) {
-        clearInterval(iv);
-        land();
-      }
-    }, 90);
+      sfx('ratchet');
+      if (n >= total) return setTimeout(land, 280);
+      setTimeout(step, 45 + Math.pow(n / total, 2.4) * 230);
+    };
+    step();
   }
 
   const ACT = {
@@ -1235,7 +1409,6 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
       const t = S.cur.timer;
       t.state = 'run';
       t.endsAt = Date.now() + t.left * 1000;
-      beep(880, 150);
       keepAwake(true);
       startTick();
     },
@@ -1275,10 +1448,15 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
     guessed(arg) {
       const c = S.cur;
       c.d.guess[c.order[c.idx]] = arg;
+      sfx(arg === 'none' ? 'womp' : 'ding');
       c.idx += 1;
       if (c.idx >= c.order.length) scoreGuesses(c);
     },
-    'story-next'() { S.cur.idx += 1; },
+    'story-next'() {
+      const c = S.cur;
+      c.idx += 1;
+      sfx(c.idx >= c.d.story.order.filter(P).length ? 'chime' : 'tap');
+    },
 
     spin() {
       spin();
@@ -1309,9 +1487,10 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
         tally(a);
         a.phase = 'reveal';
         confetti();
-        beep(990, 350);
+        sfx('fanfare');
       } else {
         a.phase = 'pass';
+        sfx('pop');
       }
     },
     quick() {
@@ -1329,12 +1508,13 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
       a.count = null;
       a.phase = 'reveal';
       confetti();
-      beep(990, 350);
+      sfx('fanfare');
     },
 
     check(arg) {
       const ch = S.cur.d.checks;
       ch[arg] = !ch[arg];
+      sfx(ch[arg] ? 'snap' : 'unsnap');
     },
     finish() { finishRound(); },
 
@@ -1356,7 +1536,11 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
       S.players.forEach((p, i) => { p.pack = packs[i]; });
     },
     mins(arg) { S.settings.buildMin = Number(arg); },
-    toggle(arg) { S.settings[arg] = !S.settings[arg]; },
+    toggle(arg) {
+      S.settings[arg] = !S.settings[arg];
+      if (arg === 'sound' && S.settings.sound) sfx('fanfare'); // a sample, so you can hear it is on
+      else sfx('tap');
+    },
 
     // gallery and trophies
     'open-photo'(arg) { openPhoto = arg; },
@@ -1398,6 +1582,33 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
     },
   };
 
+  // Sounds for buttons. Anything not listed gets a quiet tap; null means the
+  // action plays its own sound.
+  const ACT_SOUND = {
+    start: 'pop',
+    passed: 'whoosh',
+    redeal: 'deal',
+    'reroll-reader': 'deal',
+    'shuffle-packs': 'deal',
+    't-start': 'start',
+    't-resume': 'start',
+    't-done': 'done',
+    finish: 'done',
+    ballot: 'pop',
+    quick: 'pop',
+    'im-here': 'pop',
+    pickwin: 'pop',
+    spin: null,
+    respin: null,
+    vote: null,
+    'award-it': null,
+    guessed: null,
+    check: null,
+    'story-next': null,
+    toggle: null,
+    snap: null,
+  };
+
   function move(id, by) {
     const i = S.players.findIndex((p) => p.id === id);
     const j = i + by;
@@ -1410,8 +1621,11 @@ ${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
     if (!el || el.disabled) return;
     // A click inside the photo box should not close the photo.
     if (el.classList.contains('modal') && e.target !== el) return;
-    const fn = ACT[el.dataset.act];
+    const act = el.dataset.act;
+    const fn = ACT[act];
     if (!fn) return;
+    if (!(act in ACT_SOUND)) sfx('tap');
+    else if (ACT_SOUND[act]) sfx(ACT_SOUND[act]);
     if (fn(el.dataset.arg) === false) return;
     save();
     render();
