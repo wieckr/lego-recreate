@@ -150,6 +150,7 @@
     rounds: [],
     built: {},
     readers: {},
+    nightStart: 0,
     view: 'home',
     cur: null,
   });
@@ -370,6 +371,107 @@
   ));
 
   /* =====================================================================
+     Export: hand files to the share sheet, or download them
+     ===================================================================== */
+
+  const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'build';
+
+  function photoFile(ph, i) {
+    const bin = atob(ph.url.split(',')[1]);
+    const bytes = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+    const name = `${slug(ph.title || ph.name)}-${ph.theme}-round-${ph.n}${i ? '-' + i : ''}.jpg`;
+    return new File([bytes], name, { type: 'image/jpeg' });
+  }
+
+  function download(file) {
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async function deliver(files, title) {
+    if (!files.length) return;
+    if (navigator.canShare && navigator.canShare({ files })) {
+      try {
+        await navigator.share({ files, title });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return; // the share sheet was closed
+      }
+    }
+    files.forEach((f, i) => setTimeout(() => download(f), i * 400));
+    toast(files.length > 1 ? `Downloading ${files.length} files` : 'Downloading');
+  }
+
+  const tonightPhotos = () => photos.filter((ph) => ph.at >= (S.nightStart || 0)).sort((a, b) => a.at - b.at);
+
+  function recapHtml() {
+    const st = stats();
+    const tt = titles(st);
+    const when = new Date(S.nightStart || Date.now()).toLocaleDateString(undefined, {
+      year: 'numeric', month: 'long', day: 'numeric',
+    });
+    const list = (ids) => {
+      const n = ids.map(nm);
+      return n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : n[0] || '';
+    };
+    const shots = tonightPhotos();
+    const people = S.players.map((p) => {
+      const x = st[p.id];
+      const bits = x.awards.map((a) => '🏆 ' + esc(a));
+      if (x.stars) bits.push(`⭐ ${x.stars} guessing star${x.stars === 1 ? '' : 's'}`);
+      bits.push(`${x.themes} of ${THEME_IDS.length} themes built`);
+      return `<div class="card"><h3>${esc(p.name)}</h3><p class="t">${tt[p.id] || ''}</p><p>${bits.join('<br>')}</p></div>`;
+    }).join('');
+    const rounds = S.rounds.map((r) => {
+      const g = GAMES[r.game];
+      const packs = S.players.filter((p) => r.packs[p.id])
+        .map((p) => `${esc(p.name)} ${THEMES[r.packs[p.id]].name}`).join(', ');
+      const stars = r.stars
+        ? Object.entries(r.stars).filter(([k]) => P(k)).map(([k, v]) => `${nm(k)} ${v}`).join(', ')
+        : '';
+      return `<li><b>${g ? g.name : 'Round'}</b>
+        ${r.award ? `<br>🏆 ${esc(r.award.category)}: ${list(r.award.winners.filter(P))}` : ''}
+        ${stars ? `<br>⭐ ${stars}` : ''}
+        <br><span class="m">${packs}</span></li>`;
+    }).join('');
+    const builds = shots.map((ph) => `<figure><img src="${ph.url}" alt="">
+      <figcaption><b>${esc(ph.title || ph.name + '\'s build')}</b><br>${esc(ph.name)} · ${THEMES[ph.theme] ? THEMES[ph.theme].name : ''} · ${GAMES[ph.game] ? GAMES[ph.game].name : ''}</figcaption></figure>`).join('');
+    return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brick Night, ${when}</title>
+<style>
+body{margin:0 auto;max-width:860px;padding:24px 16px 48px;background:#fff6dc;color:#1d1d24;font:17px/1.45 ui-rounded,"Segoe UI",system-ui,sans-serif}
+h1{margin:0;font-size:2.4rem}h2{margin:32px 0 12px}h3{margin:0;font-size:1.25rem}p{margin:6px 0}
+.d,.m{color:#645f57}.m{font-size:.9rem}.t{font-weight:800;color:#645f57}
+.cards,.g{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.card,figure,li{background:#fff;border:3px solid #1d1d24;border-radius:16px;box-shadow:0 5px 0 #1d1d24}
+.card{padding:14px}ol{padding:0;list-style:none;counter-reset:r;display:grid;gap:14px}
+li{padding:12px 14px;counter-increment:r}li::before{content:"Round " counter(r);display:block;color:#645f57;font-size:.8rem;font-weight:800;text-transform:uppercase;letter-spacing:.08em}
+figure{margin:0;overflow:hidden}img{display:block;width:100%;border-bottom:3px solid #1d1d24}figcaption{padding:10px 12px;font-size:.92rem}
+</style></head><body>
+<h1>Brick Night</h1>
+<p class="d">${when} · ${S.rounds.length} round${S.rounds.length === 1 ? '' : 's'} · ${shots.length} photo${shots.length === 1 ? '' : 's'}</p>
+<h2>Trophies</h2><div class="cards">${people}</div>
+<h2>Rounds</h2><ol>${rounds}</ol>
+${shots.length ? `<h2>Builds</h2><div class="g">${builds}</div>` : ''}
+</body></html>`;
+  }
+
+  function recapFile() {
+    const d = new Date(S.nightStart || Date.now());
+    const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return new File([recapHtml()], `brick-night-${stamp}.html`, { type: 'text/html' });
+  }
+
+  /* =====================================================================
      Round engine
      ===================================================================== */
 
@@ -398,6 +500,9 @@
   function startGame(id) {
     const g = GAMES[id];
     if (!g) return;
+    if (!S.nightStart) {
+      S.nightStart = S.rounds.length ? S.rounds[0].at - 6 * 3600 * 1000 : Date.now();
+    }
     let steps = [...g.steps];
     const mixed = S.players.some((p) => p.kid) && S.players.some((p) => !p.kid);
     if (id === 'boost' && !(S.settings.handicaps && mixed)) {
@@ -968,12 +1073,16 @@
       <button class="x" data-act="view" data-arg="home" aria-label="Back">←</button>
       <div><h1>Gallery</h1><span class="rnum">${photos.length} build${photos.length === 1 ? '' : 's'} on this device</span></div>
     </header>
-    ${photos.length ? `<div class="grid">
+    ${photos.length ? `<div class="stack" style="margin-top:16px">
+      <button class="btn wide" data-act="save-all">⬇ Save all ${photos.length} photo${photos.length === 1 ? '' : 's'}</button>
+    </div>
+    <div class="grid">
       ${photos.map((x) => `<button class="shot" data-act="open-photo" data-arg="${x.id}">
         <img src="${x.url}" alt="${esc(x.name)}'s ${THEMES[x.theme] ? THEMES[x.theme].name : ''} build" loading="lazy">
         <span>${photoCaption(x)}</span>
       </button>`).join('')}
     </div>` : `<p class="empty">No photos yet. During show and tell, tap “Snap a photo” to save a build here.</p>`}
+    ${photos.length ? '<p class="hint">Photos live only in this browser. Save them to keep a copy in your camera roll or files.</p>' : ''}
     ${ph ? `<div class="modal" data-act="close-photo">
       <div class="box">
         <img src="${ph.url}" alt="">
@@ -981,6 +1090,7 @@
         <input class="title" data-field="photo-title" data-id="${ph.id}" value="${esc(ph.title || '')}" maxlength="40" placeholder="Name this build" aria-label="Name this build">
         <div class="row">
           <button class="btn danger" data-act="del-photo" data-arg="${ph.id}">Delete</button>
+          <button class="btn yellow" data-act="save-photo" data-arg="${ph.id}">⬇ Save</button>
           <button class="btn go" data-act="close-photo" data-arg="x">Done</button>
         </div>
       </div>
@@ -1041,8 +1151,10 @@
     }).join('')}
     <div class="stack">
       <button class="btn go wide" data-act="view" data-arg="home">Back to the games</button>
-      ${S.rounds.length ? '<button class="btn wide" data-act="new-night">Start a fresh night</button>' : ''}
-    </div>`;
+      ${S.rounds.length ? `<button class="btn yellow wide" data-act="save-recap">⬇ Save tonight's recap</button>
+        <button class="btn wide" data-act="new-night">Start a fresh night</button>` : ''}
+    </div>
+    ${S.rounds.length ? '<p class="hint">The recap is one file with tonight\'s trophies, rounds and photos. Save it before starting a fresh night.</p>' : ''}`;
   }
 
   /* =====================================================================
@@ -1259,11 +1371,25 @@
       });
       return false;
     },
+    'save-photo'(arg) {
+      const ph = photos.find((x) => x.id === arg);
+      if (ph) deliver([photoFile(ph, 0)], ph.title || ph.name + '\'s build');
+      return false;
+    },
+    'save-all'() {
+      deliver(photos.map((ph, i) => photoFile(ph, i + 1)), 'Brick Night builds');
+      return false;
+    },
+    'save-recap'() {
+      deliver([recapFile()], 'Brick Night recap');
+      return false;
+    },
     'new-night'() {
       ask('Start a fresh night? Tonight\'s trophies and theme dots reset. Photos and players stay.', 'Start fresh', () => {
         S.rounds = [];
         S.built = {};
         S.readers = {};
+        S.nightStart = 0;
         S.view = 'home';
         save();
         render();

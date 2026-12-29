@@ -28,6 +28,9 @@ On GitHub Pages, serve the repository root from the `main` branch.
 Players, scores and settings are saved in the browser's local storage, and photos in IndexedDB.
 Nothing leaves the device, and nothing syncs between devices.
 
+To keep a copy, use the Save buttons: each photo (or all of them) goes to the share sheet or downloads
+as a JPEG, and the Trophies screen saves a single recap file with the night's results and photos.
+
 ## Notes
 
 This is a fan-made helper. LEGO® is a trademark of the LEGO Group, which does not sponsor,
